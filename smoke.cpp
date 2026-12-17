@@ -16,6 +16,22 @@ void CALLBACK inspectAbout(HWND owner,UINT,UINT_PTR timer,DWORD){
 int main(){
     HWND w=createApp(GetModuleHandle(nullptr));
     assert(w && edit);
+    wchar_t title[256]{};
+    GetWindowText(w,title,256);
+    assert(wcsstr(title,L"轻算") && wcsstr(title,AUTHOR) && wcsstr(title,EMAIL));
+    NONCLIENTMETRICS metrics{sizeof(metrics)};
+    assert(SystemParametersInfo(SPI_GETNONCLIENTMETRICS,sizeof(metrics),&metrics,0));
+    HFONT caption=CreateFontIndirect(&metrics.lfCaptionFont);
+    HDC dc=GetDC(w);
+    HGDIOBJ previous=SelectObject(dc,caption);
+    SIZE extent{};
+    assert(GetTextExtentPoint32(dc,title,lstrlen(title),&extent));
+    SelectObject(dc,previous);
+    DeleteObject(caption);
+    ReleaseDC(w,dc);
+    RECT window{};
+    GetWindowRect(w,&window);
+    assert(extent.cx+px(200)<window.right-window.left);
     SetWindowText(edit,L"单价=2\r\n单价*5\r\n1/0\r\n3");
     assert(rows.size()==4 && rows[1]==L"10" && rows[2]==L"除数为零" && rows[3]==L"3");
     SendMessage(w,WM_COMMAND,Fixed2,0);

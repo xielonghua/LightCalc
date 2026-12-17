@@ -393,7 +393,8 @@ HWND createApp(HINSTANCE h){
     wc.lpfnWndProc=windowProc;
     wc.lpszClassName=L"LightCalcDesktop";
     RegisterClass(&wc);
-    return CreateWindow(wc.lpszClassName,L"轻算",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
+    return CreateWindow(wc.lpszClassName,L"轻算  ·  " AUTHOR L"  |  " EMAIL,
+        WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
         CW_USEDEFAULT,CW_USEDEFAULT,px(720),px(480),nullptr,menus(),h,nullptr);
 }
 int WINAPI wWinMain(HINSTANCE h,HINSTANCE,LPWSTR,int show){

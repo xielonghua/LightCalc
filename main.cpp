@@ -10,12 +10,18 @@
 #include "resource.h"
 
 using std::wstring;
-enum Command {Undo=101,Redo,SelectAll,CopyResult,Clear,Auto,Fixed2,Fixed4,Fixed6,Group,Pin,Remember,Help,About};
+enum Command {Undo=101,Redo,SelectAll,CopyResult,Clear,Auto,Fixed2,Fixed4,Fixed6,Group,Pin,Remember,Help,About,
+              Opaque,Glass15,Glass25,Glass30,Glass50};
+constexpr DWORD levels[]={0,15,25,30,50};
+DWORD transparency=25;
+HWND backdrop;
+HMENU glassMenu;
+constexpr COLORREF paper=RGB(254,254,254);
 HWND edit;
 HFONT font;
 std::vector<wstring> rows;
 int digits=-1,split,scale=96;
-bool group=false,pinned=false,remember=true;
+bool group=false,pinned=true,remember=true;
 constexpr int limit=65535;
 const wchar_t* key=L"Software\\LightCalcDesktop";
 int px(int n){return MulDiv(n,scale,96);}
@@ -72,13 +78,81 @@ HMENU menus(){
     AppendMenu(s,0,Fixed6,L"保留 6 位小数");
     AppendMenu(s,MF_SEPARATOR,0,nullptr);
     AppendMenu(s,0,Group,L"千分位");
-    AppendMenu(s,0,Pin,L"窗口置顶");
+    AppendMenu(s,0,Pin,L"窗口置顶\tF2");
+    glassMenu=CreatePopupMenu();
+    AppendMenu(glassMenu,0,Opaque,L"不透明");
+    AppendMenu(glassMenu,0,Glass15,L"15%");
+    AppendMenu(glassMenu,0,Glass25,L"25%（默认）");
+    AppendMenu(glassMenu,0,Glass30,L"30%");
+    AppendMenu(glassMenu,0,Glass50,L"50%");
+    AppendMenu(s,MF_POPUP,UINT_PTR(glassMenu),L"背景透明度");
     AppendMenu(s,0,Remember,L"退出时记住算式");
     AppendMenu(bar,MF_POPUP,UINT_PTR(e),L"编辑(&E)");
     AppendMenu(bar,MF_POPUP,UINT_PTR(s),L"设置(&S)");
     AppendMenu(bar,0,Help,L"用法(&H)");
     AppendMenu(bar,0,About,L"关于(&A)");
     return bar;
+}
+// Win7 layers top-level windows only. Keep text opaque and put a translucent
+// sheet immediately below the keyed workspace, excluding the frame and menus.
+void syncSheet(HWND w){
+    if(!backdrop) return;
+    RECT r;
+    GetClientRect(w,&r);
+    if(!transparency || !IsWindowVisible(w) || IsIconic(w) || r.bottom<=top()+bottom()){
+        ShowWindow(backdrop,SW_HIDE);
+        return;
+    }
+    POINT pt{0,top()};
+    ClientToScreen(w,&pt);
+    SetWindowPos(backdrop,w,pt.x,pt.y,r.right,r.bottom-top()-bottom(),
+                 SWP_SHOWWINDOW|SWP_NOACTIVATE);
+}
+LRESULT CALLBACK sheetProc(HWND sheet,UINT msg,WPARAM a,LPARAM b){
+    HWND w=GetParent(edit);
+    if(w && (msg==WM_SETCURSOR || (msg>=WM_MOUSEFIRST && msg<=WM_MOUSELAST))){
+        POINT pt{short(LOWORD(b)),short(HIWORD(b))};
+        if(msg==WM_SETCURSOR) GetCursorPos(&pt);
+        else if(msg!=WM_MOUSEWHEEL && msg!=WM_MOUSEHWHEEL) ClientToScreen(sheet,&pt);
+        RECT bounds;
+        GetWindowRect(edit,&bounds);
+        HWND target=PtInRect(&bounds,pt)?edit:w;
+        if(msg==WM_SETCURSOR){
+            SetCursor(LoadCursor(nullptr,target==edit?IDC_IBEAM:IDC_ARROW));
+            return TRUE;
+        }
+        if(msg==WM_LBUTTONDOWN || msg==WM_RBUTTONDOWN || msg==WM_LBUTTONDBLCLK){
+            SetForegroundWindow(w);
+            SetFocus(edit);
+        }
+        if(msg==WM_MOUSEWHEEL || msg==WM_MOUSEHWHEEL) return SendMessage(edit,msg,a,b);
+        ScreenToClient(target,&pt);
+        return SendMessage(target,msg,a,MAKELPARAM(pt.x,pt.y));
+    }
+    return DefWindowProc(sheet,msg,a,b);
+}
+void applyGlass(HWND w){
+    LONG style=GetWindowLong(w,GWL_EXSTYLE);
+    if(transparency){
+        if(!backdrop){
+            WNDCLASS wc{};
+            wc.lpfnWndProc=sheetProc;
+            wc.hInstance=GetModuleHandle(nullptr);
+            wc.hbrBackground=(HBRUSH)GetStockObject(WHITE_BRUSH);
+            wc.style=CS_DBLCLKS;
+            wc.lpszClassName=L"LightCalcSheet";
+            RegisterClass(&wc);
+            backdrop=CreateWindowEx(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_LAYERED,
+                wc.lpszClassName,nullptr,WS_POPUP,0,0,0,0,nullptr,nullptr,wc.hInstance,nullptr);
+        }
+        SetWindowLong(w,GWL_EXSTYLE,style|WS_EX_LAYERED);
+        if(!backdrop || !SetLayeredWindowAttributes(backdrop,0,BYTE((255*(100-transparency)+50)/100),LWA_ALPHA)
+           || !SetLayeredWindowAttributes(w,paper,255,LWA_COLORKEY)) transparency=0;
+    }
+    if(!transparency) SetWindowLong(w,GWL_EXSTYLE,style&~WS_EX_LAYERED);
+    SendMessage(edit,EM_SETBKGNDCOLOR,!transparency,paper);
+    syncSheet(w);
+    RedrawWindow(w,nullptr,nullptr,RDW_INVALIDATE|RDW_FRAME|RDW_ALLCHILDREN|RDW_ERASE);
 }
 void options(HWND w){
     auto m=GetSubMenu(GetMenu(w),1);
@@ -87,6 +161,9 @@ void options(HWND w){
     CheckMenuItem(m,Pin,pinned?MF_CHECKED:MF_UNCHECKED);
     CheckMenuItem(m,Remember,remember?MF_CHECKED:MF_UNCHECKED);
     SetWindowPos(w,pinned?HWND_TOPMOST:HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    if(transparency || (GetWindowLong(w,GWL_EXSTYLE)&WS_EX_LAYERED)) applyGlass(w);
+    for(int id=Opaque;id<=Glass50;++id)
+        if(levels[id-Opaque]==transparency) CheckMenuRadioItem(glassMenu,Opaque,Glass50,id,MF_BYCOMMAND);
     refresh(w);
 }
 void eraseDraft(){
@@ -101,6 +178,7 @@ bool save(HWND w){
     WINDOWPLACEMENT wp{sizeof(wp)};
     GetWindowPlacement(w,&wp);
     Settings cfg{wp.rcNormalPosition,digits,group,remember,pinned};
+    if(RegSetKeyValue(HKEY_CURRENT_USER,key,L"Transparency",REG_DWORD,&transparency,sizeof(transparency))) return false;
     if(RegSetKeyValue(HKEY_CURRENT_USER,key,L"Settings",REG_BINARY,&cfg,sizeof(cfg))) return false;
     if(remember){
         auto s=content();
@@ -110,6 +188,12 @@ bool save(HWND w){
     return true;
 }
 void restore(HWND w){
+    DWORD value=0,bytes=sizeof(value);
+    transparency=25;
+    pinned=true;
+    bool savedGlass=false;
+    if(!RegGetValue(HKEY_CURRENT_USER,key,L"Transparency",RRF_RT_REG_DWORD,nullptr,&value,&bytes))
+        for(auto level:levels) if(value==level){transparency=value; savedGlass=true;}
     Settings cfg{};
     DWORD size=sizeof(cfg);
     if(RegGetValue(HKEY_CURRENT_USER,key,L"Settings",RRF_RT_REG_BINARY,nullptr,&cfg,&size)
@@ -126,7 +210,7 @@ void restore(HWND w){
     if(cfg.precision==2||cfg.precision==4||cfg.precision==6) digits=cfg.precision;
     group=cfg.grouped!=0;
     remember=cfg.restore!=0;
-    pinned=cfg.above!=0;
+    if(savedGlass) pinned=cfg.above!=0;
     if(remember){
         wstring s(limit*2+1,0);
         size=DWORD(s.size()*2);
@@ -166,7 +250,8 @@ void paint(HWND w){
     };
     constexpr COLORREF ink=RGB(31,52,70),muted=RGB(81,102,119),teal=RGB(0,104,90);
     fill(r,RGB(245,248,250));
-    fill({split,top(),width,height},RGB(240,249,246));
+    if(transparency) fill({0,top(),width,height},paper);
+    else fill({split,top(),width,height},RGB(240,249,246));
     fill({0,0,width,top()},ink);
     label({left(),0,split,top()},L"算式",RGB(255,255,255));
     label({split,0,width-px(16),top()},L"结果",RGB(152,235,211),DT_RIGHT);
@@ -177,7 +262,7 @@ void paint(HWND w){
         int y=lineY(i);
         if(y>=height) break;
         int next=i+1<int(rows.size())?lineY(i+1):y+px(24);
-        if(i==selected) fill({split,y,width,next},RGB(213,241,232));
+        if(i==selected && !transparency) fill({split,y,width,next},RGB(213,241,232));
         label({0,y,left()-px(10),next},std::to_wstring(i+1),muted,DT_RIGHT);
         auto& s=rows[i];
         label({split+px(4),y,width-px(16),next},s,
@@ -185,7 +270,7 @@ void paint(HWND w){
     }
     RestoreDC(dc,-1);
     label({px(12),height,width,r.bottom},L"第 "+std::to_wstring(selected+1)+L" 行",muted);
-    label({px(100),height,width-px(16),r.bottom},L"双击结果复制   ·   F1 用法",muted,DT_RIGHT);
+    label({px(100),height,width-px(16),r.bottom},pinned?L"已置顶   ·   F2 取消置顶":L"双击结果复制   ·   F1 用法",muted,DT_RIGHT);
     SelectObject(dc,old);
     EndPaint(w,&ps);
 }
@@ -220,10 +305,12 @@ void command(HWND w,int id){
                      L"函数有 sqrt、abs、round、ln、log（常用对数）\n"
                      L"以及 sin、cos、tan（弧度），圆周率为 pi。\n\n"
                      L"双击结果或按 Ctrl+Enter 复制显示值。\n"
+                     L"F2 切换置顶，可在设置中调整背景透明度。\n"
                      L"默认退出时在本机保存算式，可在设置中关闭。",L"轻算 · 用法",MB_OK);
         break;
     default:
         if(id>=Auto && id<=Fixed6) digits=id==Auto?-1:(id-Auto)*2;
+        if(id>=Opaque && id<=Glass50) transparency=levels[id-Opaque];
         break;
     }
     options(w);
@@ -231,6 +318,9 @@ void command(HWND w,int id){
 }
 LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM a,LPARAM b){
     switch(msg){
+    case WM_WINDOWPOSCHANGED:
+        syncSheet(w);
+        break;
     case WM_CREATE:
         edit=CreateWindowEx(0,MSFTEDIT_CLASS,L"",WS_CHILD|WS_VISIBLE|ES_MULTILINE|
             ES_AUTOVSCROLL|ES_AUTOHSCROLL|WS_VSCROLL|WS_HSCROLL|ES_WANTRETURN,
@@ -275,7 +365,10 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM a,LPARAM b){
                                   MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES) return 0;
         DestroyWindow(w);
         return 0;
-    case WM_DESTROY: PostQuitMessage(0); return 0;
+    case WM_DESTROY:
+        if(backdrop) DestroyWindow(backdrop);
+        backdrop=nullptr;
+        PostQuitMessage(0); return 0;
     case WM_NCDESTROY: DeleteObject(font); edit=nullptr; break;
     }
     return DefWindowProc(w,msg,a,b);
@@ -314,6 +407,10 @@ int WINAPI wWinMain(HINSTANCE h,HINSTANCE,LPWSTR,int show){
     while(GetMessage(&msg,nullptr,0,0)>0){
         if(msg.message==WM_KEYDOWN){
             if(msg.wParam==VK_F1){command(w,Help);continue;}
+            if(msg.wParam==VK_F2){
+                if(!(msg.lParam&(1L<<30))) command(w,Pin);
+                continue;
+            }
             if(GetKeyState(VK_CONTROL)<0 && msg.wParam==VK_RETURN){command(w,CopyResult);continue;}
         }
         TranslateMessage(&msg);

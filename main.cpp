@@ -11,7 +11,19 @@
 
 using std::wstring;
 enum Command {Undo=101,Redo,SelectAll,CopyResult,Clear,Auto,Fixed2,Fixed4,Fixed6,Group,Pin,Remember,Help,About,
-              Opaque,Glass15,Glass25,Glass30,Glass50};
+              Opaque,Glass15,Glass25,Glass30,Glass50,
+              Panel,Width8,Width16,Width32,Width64,SignedMode,Upper,Prefix,Padding,
+              Follow,Decimal,Hex,Octal,Binary,CopyHex,CopyDec,CopyOct,CopyBin};
+constexpr int bases[]={0,10,16,8,2};
+constexpr int panelBases[]={16,10,8,2};
+struct Preferences {
+    DWORD panel=0,width=2,sign=0,upper=1,prefix=1,padding=1,output=1;
+    calc::Mode mode() const {return {8<<width,sign!=0,bases[output],upper!=0,prefix!=0};}
+} prefs;
+struct Result {calc::Value value; bool valid=false;};
+std::vector<Result> values;
+HFONT mono;
+void layout(HWND w);
 constexpr DWORD levels[]={0,15,25,30,50};
 DWORD transparency=25;
 HWND backdrop;
@@ -27,7 +39,7 @@ const wchar_t* key=L"Software\\LightCalcDesktop";
 int px(int n){return MulDiv(n,scale,96);}
 int top(){return px(40);}
 int left(){return px(54);}
-int bottom(){return px(32);}
+int bottom(){return px(prefs.panel?222:32);}
 
 wstring content(){
     wstring s(GetWindowTextLength(edit)+1,0);
@@ -37,11 +49,14 @@ wstring content(){
 void refresh(HWND w){
     auto s=content();
     rows.clear();
+    values.clear();
     calc::Vars vars;
     size_t start=0;
     for(size_t i=0;i<=s.size();++i){
         if(i<s.size() && s[i]!=L'\r' && s[i]!=L'\n') continue;
-        rows.push_back(calc::evaluate(s.substr(start,i-start),vars,digits,group));
+        Result row;
+        rows.push_back(calc::evaluate(s.substr(start,i-start),vars,digits,group,prefs.mode(),&row.value,&row.valid));
+        values.push_back(row);
         if(i+1<s.size() && s[i]==L'\r' && s[i+1]==L'\n') ++i;
         start=i+1;
     }
@@ -50,13 +65,13 @@ void refresh(HWND w){
 int current(){
     return int(SendMessage(edit,EM_LINEFROMCHAR,WPARAM(-1),0));
 }
-void copyRow(HWND w,int i){
-    if(i<0 || i>=int(rows.size()) || rows[i].empty()) return;
-    size_t size=(rows[i].size()+1)*sizeof(wchar_t);
+void copyText(HWND w,const wstring& text){
+    if(text.empty()) return;
+    size_t size=(text.size()+1)*sizeof(wchar_t);
     HGLOBAL mem=GlobalAlloc(GMEM_MOVEABLE,size);
     if(!mem) return;
     if(auto data=GlobalLock(mem)){
-        memcpy(data,rows[i].c_str(),size);
+        memcpy(data,text.c_str(),size);
         GlobalUnlock(mem);
         if(OpenClipboard(w)){
             if(EmptyClipboard() && SetClipboardData(CF_UNICODETEXT,mem)) mem=nullptr;
@@ -64,6 +79,23 @@ void copyRow(HWND w,int i){
         }
     }
     if(mem) GlobalFree(mem);
+}
+void copyRow(HWND w,int i){
+    if(i>=0 && i<int(rows.size())) copyText(w,rows[i]);
+}
+wstring converted(int index,int base,bool display){
+    if(index<0 || index>=int(values.size()) || !values[index].valid) return display?L"—":L"";
+    auto m=prefs.mode();
+    try {
+        auto v=calc::decode(values[index].value.raw(m),m);
+        int pad=prefs.padding?(base==2?m.bits:base==16?m.bits/4:0):0;
+        auto s=calc::radix(v,base,pad,m);
+        if(display && base==2){
+            int start=m.prefix?2:0;
+            for(int pos=int(s.size())-8;pos>start;pos-=8) s.insert(pos,L" ");
+        }
+        return s;
+    } catch(const wchar_t* error){return display?error:L"";}
 }
 HMENU menus(){
     HMENU bar=CreateMenu(),e=CreatePopupMenu(),s=CreatePopupMenu();
@@ -89,6 +121,19 @@ HMENU menus(){
     AppendMenu(s,0,Remember,L"退出时记住算式");
     AppendMenu(bar,MF_POPUP,UINT_PTR(e),L"编辑(&E)");
     AppendMenu(bar,MF_POPUP,UINT_PTR(s),L"设置(&S)");
+    HMENU radix=CreatePopupMenu();
+    AppendMenu(radix,0,Panel,L"进制转换面板\tF3");
+    AppendMenu(radix,MF_SEPARATOR,0,nullptr);
+    const wchar_t* names[]={L"跟随输入",L"十进制 DEC",L"十六进制 HEX",L"八进制 OCT",L"二进制 BIN"};
+    for(int i=0;i<5;++i) AppendMenu(radix,0,Follow+i,names[i]);
+    AppendMenu(radix,MF_SEPARATOR,0,nullptr);
+    for(int i=0;i<4;++i) AppendMenu(radix,0,Width8+i,(std::to_wstring(8<<i)+L" 位").c_str());
+    AppendMenu(radix,0,SignedMode,L"有符号");
+    AppendMenu(radix,MF_SEPARATOR,0,nullptr);
+    AppendMenu(radix,0,Upper,L"十六进制大写");
+    AppendMenu(radix,0,Prefix,L"显示进制前缀");
+    AppendMenu(radix,0,Padding,L"面板 HEX / BIN 补零");
+    AppendMenu(bar,MF_POPUP,UINT_PTR(radix),L"进制(&B)");
     AppendMenu(bar,0,Help,L"用法(&H)");
     AppendMenu(bar,0,About,L"关于(&A)");
     return bar;
@@ -155,6 +200,15 @@ void applyGlass(HWND w){
     RedrawWindow(w,nullptr,nullptr,RDW_INVALIDATE|RDW_FRAME|RDW_ALLCHILDREN|RDW_ERASE);
 }
 void options(HWND w){
+    HMENU radix=GetSubMenu(GetMenu(w),2);
+    CheckMenuRadioItem(radix,Width8,Width64,Width8+prefs.width,MF_BYCOMMAND);
+    CheckMenuRadioItem(radix,Follow,Binary,Follow+prefs.output,MF_BYCOMMAND);
+    auto tick=[&](UINT id,DWORD on){CheckMenuItem(radix,id,on?MF_CHECKED:MF_UNCHECKED);};
+    tick(Panel,prefs.panel);
+    tick(SignedMode,prefs.sign);
+    tick(Upper,prefs.upper);
+    tick(Prefix,prefs.prefix);
+    tick(Padding,prefs.padding);
     auto m=GetSubMenu(GetMenu(w),1);
     CheckMenuRadioItem(m,Auto,Fixed6,digits<0?Auto:Auto+digits/2,MF_BYCOMMAND);
     CheckMenuItem(m,Group,group?MF_CHECKED:MF_UNCHECKED);
@@ -164,6 +218,13 @@ void options(HWND w){
     if(transparency || (GetWindowLong(w,GWL_EXSTYLE)&WS_EX_LAYERED)) applyGlass(w);
     for(int id=Opaque;id<=Glass50;++id)
         if(levels[id-Opaque]==transparency) CheckMenuRadioItem(glassMenu,Opaque,Glass50,id,MF_BYCOMMAND);
+    if(prefs.panel && !IsIconic(w) && !IsZoomed(w)){
+        RECT r;
+        GetWindowRect(w,&r);
+        if(r.bottom-r.top<px(400)) SetWindowPos(w,nullptr,0,0,r.right-r.left,px(400),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+    }
+    layout(w);
+    syncSheet(w);
     refresh(w);
 }
 void eraseDraft(){
@@ -177,6 +238,7 @@ struct Settings {RECT rect; int precision,grouped,restore,above;};
 bool save(HWND w){
     WINDOWPLACEMENT wp{sizeof(wp)};
     GetWindowPlacement(w,&wp);
+    if(RegSetKeyValue(HKEY_CURRENT_USER,key,L"Radix",REG_BINARY,&prefs,sizeof(prefs))) return false;
     Settings cfg{wp.rcNormalPosition,digits,group,remember,pinned};
     if(RegSetKeyValue(HKEY_CURRENT_USER,key,L"Transparency",REG_DWORD,&transparency,sizeof(transparency))) return false;
     if(RegSetKeyValue(HKEY_CURRENT_USER,key,L"Settings",REG_BINARY,&cfg,sizeof(cfg))) return false;
@@ -188,6 +250,12 @@ bool save(HWND w){
     return true;
 }
 void restore(HWND w){
+    Preferences saved{};
+    DWORD length=sizeof(saved);
+    prefs={};
+    if(!RegGetValue(HKEY_CURRENT_USER,key,L"Radix",RRF_RT_REG_BINARY,nullptr,&saved,&length)
+       && length==sizeof(saved) && saved.width<4 && saved.output<5 && saved.sign<=1
+       && saved.panel<=1 && saved.upper<=1 && saved.prefix<=1 && saved.padding<=1) prefs=saved;
     DWORD value=0,bytes=sizeof(value);
     transparency=25;
     pinned=true;
@@ -232,6 +300,18 @@ int lineY(int i){
     SendMessage(edit,EM_POSFROMCHAR,WPARAM(&point),index);
     return top()+point.y;
 }
+// Coordinates are relative to the top of the conversion panel.
+int panelHit(int x,int y,int width){
+    if(y<0) return 0;
+    if(y<px(40)){
+        if(x>=width-px(52)) return Panel;
+        if(x>=px(108) && x<px(284)) return Width8+(x-px(108))*4/(px(284)-px(108));
+        if(x>=px(292) && x<px(382)) return SignedMode;
+    }
+    if(x>=width-px(66) && y>=px(40) && y<px(190))
+        return CopyHex+std::min(3,(y-px(40))/px(32));
+    return 0;
+}
 void paint(HWND w){
     PAINTSTRUCT ps;
     HDC dc=BeginPaint(w,&ps);
@@ -269,13 +349,53 @@ void paint(HWND w){
               !s.empty() && calc::letter(s[0])?RGB(171,57,43):teal,DT_RIGHT);
     }
     RestoreDC(dc,-1);
+    if(prefs.panel){
+        int y=height;
+        fill({0,y,width,y+px(40)},ink);
+        label({px(12),y,px(108),y+px(40)},L"进制转换",RGB(235,245,250));
+        for(int i=0;i<4;++i){
+            RECT box{px(108+44*i),y+px(5),px(150+44*i),y+px(35)};
+            if(i==int(prefs.width)) fill(box,RGB(154,238,215));
+            label(box,std::to_wstring(8<<i),i==int(prefs.width)?ink:RGB(255,255,255),DT_CENTER);
+        }
+        label({px(292),y,px(382),y+px(40)},prefs.sign?L"有符号":L"无符号",RGB(154,238,215),DT_CENTER);
+        label({width-px(52),y,width,y+px(40)},L"收起",RGB(255,255,255),DT_CENTER);
+        const wchar_t* names[]={L"HEX",L"DEC",L"OCT",L"BIN"};
+        for(int i=0;i<4;++i){
+            int row=y+px(40+32*i);
+            label({px(12),row,px(60),row+px(32)},names[i],muted);
+            auto s=converted(selected,panelBases[i],true);
+            SelectObject(dc,mono);
+            if(i==3 && s.size()>37){
+                auto pos=s.rfind(L' ',37);
+                if(pos!=wstring::npos){
+                    label({px(62),row+px(21),width-px(67),row+px(51)},s.substr(pos+1),ink);
+                    s.resize(pos);
+                }
+            }
+            label({px(62),row,width-px(67),row+px(32)},s,ink);
+            SelectObject(dc,font);
+            if(!converted(selected,panelBases[i],false).empty())
+                label({width-px(66),row,width,row+px(32)},L"复制",teal,DT_CENTER);
+        }
+        height+=px(190);
+    }
     label({px(12),height,width,r.bottom},L"第 "+std::to_wstring(selected+1)+L" 行",muted);
     label({px(100),height,width-px(16),r.bottom},pinned?L"已置顶   ·   F2 取消置顶":L"双击结果复制   ·   F1 用法",muted,DT_RIGHT);
     SelectObject(dc,old);
     EndPaint(w,&ps);
 }
 void command(HWND w,int id){
+    if(id>=CopyHex && id<=CopyBin){
+        copyText(w,converted(current(),panelBases[id-CopyHex],false));
+        return;
+    }
     switch(id){
+    case Panel: prefs.panel^=1; break;
+    case SignedMode: prefs.sign^=1; break;
+    case Prefix: prefs.prefix^=1; break;
+    case Upper: prefs.upper^=1; break;
+    case Padding: prefs.padding^=1; break;
     case Undo: SendMessage(edit,WM_UNDO,0,0); break;
     case Redo: SendMessage(edit,EM_REDO,0,0); break;
     case SelectAll: SendMessage(edit,EM_SETSEL,0,-1); break;
@@ -306,9 +426,14 @@ void command(HWND w,int id){
                      L"以及 sin、cos、tan（弧度），圆周率为 pi。\n\n"
                      L"双击结果或按 Ctrl+Enter 复制显示值。\n"
                      L"F2 切换置顶，可在设置中调整背景透明度。\n"
+                     L"F3 进制面板，点击位宽、符号或复制。\n"
+                     L"例：hex(0b1010 + 0xFF, 4)、0o77 & 15、1 << 3\n"
+                     L"支持 bin、oct、dec、hex、xor、mod 和 | ~ >>。\n"
                      L"默认退出时在本机保存算式，可在设置中关闭。",L"轻算 · 用法",MB_OK);
         break;
     default:
+        if(id>=Width8 && id<=Width64) prefs.width=id-Width8;
+        if(id>=Follow && id<=Binary) prefs.output=id-Follow;
         if(id>=Auto && id<=Fixed6) digits=id==Auto?-1:(id-Auto)*2;
         if(id>=Opaque && id<=Glass50) transparency=levels[id-Opaque];
         break;
@@ -326,6 +451,8 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM a,LPARAM b){
             ES_AUTOVSCROLL|ES_AUTOHSCROLL|WS_VSCROLL|WS_HSCROLL|ES_WANTRETURN,
             0,0,1,1,w,nullptr,GetModuleHandle(nullptr),nullptr);
         if(!edit) return -1;
+        mono=CreateFont(-px(14),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,
+                        CLEARTYPE_QUALITY,FIXED_PITCH,L"Consolas");
         font=CreateFont(-px(16),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,
                         CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
         SendMessage(edit,EM_SETTEXTMODE,TM_PLAINTEXT|TM_MULTILEVELUNDO,0);
@@ -335,7 +462,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM a,LPARAM b){
         layout(w);
         return 0;
     case WM_GETMINMAXINFO:
-        reinterpret_cast<MINMAXINFO*>(b)->ptMinTrackSize={px(470),px(260)};
+        reinterpret_cast<MINMAXINFO*>(b)->ptMinTrackSize={px(470),px(prefs.panel?400:260)};
         return 0;
     case WM_SIZE: if(edit && a!=SIZE_MINIMIZED) layout(w); return 0;
     case WM_SETFOCUS: SetFocus(edit); return 0;
@@ -349,6 +476,15 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM a,LPARAM b){
         return 0;
     case WM_NOTIFY: InvalidateRect(w,nullptr,FALSE); return 0;
     case WM_PAINT: paint(w); return 0;
+    case WM_LBUTTONDOWN:{
+        if(prefs.panel){
+            RECT r;
+            GetClientRect(w,&r);
+            int id=panelHit(LOWORD(b),HIWORD(b)-r.bottom+bottom(),r.right);
+            if(id) command(w,id);
+        }
+        return 0;
+    }
     case WM_LBUTTONDBLCLK:{
         RECT r;
         GetClientRect(w,&r);
@@ -369,7 +505,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM a,LPARAM b){
         if(backdrop) DestroyWindow(backdrop);
         backdrop=nullptr;
         PostQuitMessage(0); return 0;
-    case WM_NCDESTROY: DeleteObject(font); edit=nullptr; break;
+    case WM_NCDESTROY: DeleteObject(mono); DeleteObject(font); edit=nullptr; break;
     }
     return DefWindowProc(w,msg,a,b);
 }
@@ -408,8 +544,8 @@ int WINAPI wWinMain(HINSTANCE h,HINSTANCE,LPWSTR,int show){
     while(GetMessage(&msg,nullptr,0,0)>0){
         if(msg.message==WM_KEYDOWN){
             if(msg.wParam==VK_F1){command(w,Help);continue;}
-            if(msg.wParam==VK_F2){
-                if(!(msg.lParam&(1L<<30))) command(w,Pin);
+            if(msg.wParam==VK_F2 || msg.wParam==VK_F3){
+                if(!(msg.lParam&(1L<<30))) command(w,msg.wParam==VK_F2?Pin:Panel);
                 continue;
             }
             if(GetKeyState(VK_CONTROL)<0 && msg.wParam==VK_RETURN){command(w,CopyResult);continue;}

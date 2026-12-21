@@ -1,11 +1,11 @@
 #include "calc.h"
 #include <cstdio>
 using namespace std; using namespace calc; int main(){
-    Vars v;
+    Vars v; Mode mode;
     int count=0, failed=0;
     auto check=[&](wstring expr,wstring expected,int digits=-1,bool group=false){
         ++count;
-        if(evaluate(expr,v,digits,group)!=expected) printf("FAIL %d\n",count),++failed;
+        if(evaluate(expr,v,digits,group,mode)!=expected) printf("FAIL %d\n",count),++failed;
     };
     check(L"2+3*4",L"14");
     check(L"-2^2",L"-4");
@@ -41,6 +41,64 @@ using namespace std; using namespace calc; int main(){
     check(L"(-2)^2",L"4");
     check(L"2(3)",L"格式错误");
     check(L"1+(",L"格式错误");
+    check(L"0xFF+0b10+0O7",L"264");
+    check(L"地址=0Xffffffffffffffff",L"18446744073709551615");
+    check(L"地址-1",L"18446744073709551614");
+    check(L"地址+1",L"整数溢出");
+    check(L"地址/3",L"6148914691236517205");
+    check(L"2^63",L"9223372036854775808");
+    check(L"0b102",L"格式错误");
+    check(L"0x",L"格式错误");
+    check(L"0x10000000000000000",L"整数溢出");
+    check(L"hex(255,4)",L"0x00FF");
+    check(L"bin(5,8)",L"0b00000101");
+    check(L"oct(255)",L"0o377");
+    check(L"dec(0xff)",L"255");
+    check(L"0xf0 | 0x0f & 3",L"243");
+    check(L"1<<2+1",L"8");
+    check(L"0x80>>4",L"8");
+    check(L"xor(255,15)",L"240");
+    check(L"mod(17,5)",L"2");
+    check(L"1<<32",L"移位越界");
+    check(L"hex(1.25)",L"需要整数");
+    check(L"1.5&2",L"需要整数");
+    check(L"hex(0xff+1)",L"0x100");
+    mode.bits=8;
+    check(L"~0xf",L"240");
+    check(L"1<<8",L"移位越界");
+    check(L"0x100&1",L"超出位宽");
+    check(L"1<<-1",L"移位越界");
+    check(L"hex(-1)",L"0xFF");
+    check(L"old=3",L"3");
+    check(L"old=hex(-129)",L"超出位宽");
+    check(L"old",L"3");
+    mode.sign=true;
+    check(L"0xff",L"-1");
+    check(L"0x80>>2",L"-32");
+    check(L"0x7f<<1",L"-2");
+    check(L"dec(0xff)",L"-1");
+    mode.bits=32;
+    check(L"0xffffffff",L"-1");
+    mode.bits=64;
+    check(L"0xffffffff",L"4294967295");
+    check(L"0xffffffffffffffff",L"-1");
+    check(L"1<<63",L"-9223372036854775808");
+    mode.sign=false;
+    check(L"1<<63",L"9223372036854775808");
+    check(L"0xFFFFFFFFFFFFFFFF >> 63",L"1");
+    check(L"hex(0xFFFFFFFFFFFFFFFF)",L"0xFFFFFFFFFFFFFFFF");
+    check(L"hex(1,65)",L"补零位数越界");
+    check(L"xor(1,255)",L"254");
+    check(L"mod(1,0)",L"除数为零");
+    check(L"0o8",L"格式错误");
+    check(L"hex(xor(1,255),4)",L"0x00FE");
+    mode.base=0;
+    check(L"0b10+0xF",L"0b10001");
+    mode.upper=mode.prefix=false;
+    mode.base=16;
+    check(L"255",L"ff");
+    check(L"1/2",L"0.5");
+    check(L"dec(255)",L"255");
     printf("%d/%d passed\n",count-failed,count);
     return failed!=0;
 }

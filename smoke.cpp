@@ -23,7 +23,17 @@ COLORREF colorAt(int index){
 int main(){
     HWND w=createApp(GetModuleHandle(nullptr));
     assert(w && edit);
+    for(wchar_t ch:wstring(L"6*8/4 // a*b/c")) SendMessage(edit,WM_CHAR,ch,1);
+    assert(content()==L"6×8÷4 // a*b/c" && rows[0]==L"12");
+    SetWindowText(edit,L"");
+    SendMessage(edit,EM_REPLACESEL,TRUE,LPARAM(L"12/3*2 # a/b\r\n4＊3／2"));
+    assert(content()==L"12÷3×2 # a/b\r\n4×3÷2" && rows[0]==L"8" && rows[1]==L"6");
+    SendMessage(edit,WM_UNDO,0,0);
+    assert(content().empty());
+    SendMessage(edit,EM_REDO,0,0);
+    assert(rows.size()==2 && rows[1]==L"6");
     SetWindowText(edit,L"8/2 // 注释\r\n# 备注\r\n3");
+    assert(content()==L"8÷2 // 注释\r\n# 备注\r\n3");
     assert(rows.size()==3 && rows[0]==L"4" && rows[1].empty() && rows[2]==L"3");
     assert(colorAt(0)!=inks[0] && colorAt(4)==inks[0] && colorAt(7)==inks[0]);
     assert(colorAt(10)==inks[0] && colorAt(15)!=inks[0]);
@@ -107,6 +117,21 @@ int main(){
     SendMessage(backdrop,WM_LBUTTONDOWN,MK_LBUTTON,click);
     SendMessage(backdrop,WM_LBUTTONUP,0,click);
     assert(current()==2);
+    auto resultColor=[&](int row){
+        UpdateWindow(w);
+        HDC surface=GetDC(w);
+        COLORREF pixel=GetPixel(surface,split+px(2),lineY(row)+px(5));
+        ReleaseDC(w,surface);
+        return pixel;
+    };
+    assert(resultColor(2)==RGB(171,57,43));
+    SendMessage(edit,WM_KEYDOWN,VK_UP,1);
+    SendMessage(edit,WM_KEYUP,VK_UP,1);
+    assert(current()==1 && resultColor(1)==RGB(0,104,90));
+    assert(resultColor(2)!=RGB(171,57,43));
+    SendMessage(w,WM_COMMAND,Opaque,0);
+    assert(resultColor(1)==RGB(0,104,90));
+    SendMessage(w,WM_COMMAND,Glass30,0);
     ShowWindow(w,SW_MINIMIZE);
     assert(!IsWindowVisible(backdrop));
     ShowWindow(w,SW_RESTORE);

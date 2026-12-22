@@ -35,7 +35,7 @@ HWND backdrop;
 HMENU glassMenu;
 constexpr COLORREF paper=RGB(254,254,254);
 HWND edit;
-HFONT font;
+HFONT font,resultBold;
 std::vector<wstring> rows;
 int digits=-1,split,scale=96;
 bool group=false,pinned=true,remember=true;
@@ -421,11 +421,16 @@ void paint(HWND w){
         int y=lineY(i);
         if(y>=height) break;
         int next=i+1<int(rows.size())?lineY(i+1):y+px(24);
-        if(i==selected && !transparency) fill({split,y,width,next},RGB(213,241,232));
         label({0,y,left()-px(10),next},std::to_wstring(i+1),muted,DT_RIGHT);
-        auto& s=rows[i];
-        label({split+px(4),y,width-px(16),next},s,
-              !s.empty() && calc::letter(s[0])?RGB(171,57,43):teal,DT_RIGHT);
+        if(rows[i].empty()) continue;
+        COLORREF color=values[i].valid?teal:RGB(171,57,43);
+        if(i==selected){
+            fill({split,y,width,next},color);
+            color=RGB(255,255,255);
+            if(resultBold) SelectObject(dc,resultBold);
+        }
+        label({split+px(4),y,width-px(16),next},rows[i],color,DT_RIGHT);
+        if(i==selected) SelectObject(dc,font);
     }
     RestoreDC(dc,-1);
     if(prefs.panel){
@@ -530,10 +535,71 @@ void command(HWND w,int id){
 }
 // Rich text is only for local syntax colors. Never import clipboard formatting.
 WNDPROC originalEditor;
+bool slashKey(wchar_t ch){return ch==L'/' || ch==L'／';}
+// Preserve comment text, including paths and URLs. The first slash is already
+// displayed as a division sign when a second slash completes a comment.
+void mathSymbols(wstring& text,wstring prefix={}){
+    size_t start=0;
+    while(start<text.size()){
+        auto end=text.find_first_of(L"\r\n",start);
+        if(end==wstring::npos) end=text.size();
+        auto marker=calc::commentStart(prefix+text.substr(start,end-start));
+        for(size_t i=start;i<end && prefix.size()+i-start<marker;++i){
+            if(text[i]==L'*' || text[i]==L'＊') text[i]=L'×';
+            else if(slashKey(text[i])) text[i]=L'÷';
+        }
+        prefix.clear();
+        start=end+1;
+    }
+}
+wstring beforeCaret(HWND control,CHARRANGE& range){
+    SendMessage(control,EM_EXGETSEL,0,LPARAM(&range));
+    LRESULT line=SendMessage(control,EM_EXLINEFROMCHAR,0,range.cpMin);
+    LONG start=LONG(SendMessage(control,EM_LINEINDEX,line,0));
+    if(start<0 || start>=range.cpMin) return {};
+    wstring prefix(range.cpMin-start+1,0);
+    TEXTRANGE tr{{start,range.cpMin},prefix.data()};
+    prefix.resize(SendMessage(control,EM_GETTEXTRANGE,0,LPARAM(&tr)));
+    return prefix;
+}
 LRESULT CALLBACK editProc(HWND control,UINT msg,WPARAM a,LPARAM b){
-    if(msg==WM_PASTE || (msg==WM_CHAR && a==22) ||
-       (msg==WM_KEYDOWN && a==VK_INSERT && GetKeyState(VK_SHIFT)<0))
-        return CallWindowProc(originalEditor,control,EM_PASTESPECIAL,CF_UNICODETEXT,0);
+    if(msg==WM_SETTEXT && b){
+        wstring text=reinterpret_cast<const wchar_t*>(b);
+        mathSymbols(text);
+        return CallWindowProc(originalEditor,control,msg,a,LPARAM(text.c_str()));
+    }
+    bool paste=msg==WM_PASTE || (msg==WM_CHAR && a==22) ||
+               (msg==WM_KEYDOWN && a==VK_INSERT && GetKeyState(VK_SHIFT)<0);
+    bool op=msg==WM_CHAR && (a=='*' || a==L'＊' || slashKey(wchar_t(a)));
+    if(paste || op || (msg==EM_REPLACESEL && b)){
+        wstring text;
+        if(paste){
+            if(!OpenClipboard(control)) return 0;
+            HANDLE data=GetClipboardData(CF_UNICODETEXT);
+            if(data){
+                if(auto p=static_cast<const wchar_t*>(GlobalLock(data))){
+                    text.assign(p,wcsnlen(p,GlobalSize(data)/sizeof(wchar_t)));
+                    GlobalUnlock(data);
+                }
+            }
+            CloseClipboard();
+            if(text.empty()) return 0;
+        } else if(op) text=wchar_t(a);
+        else text=reinterpret_cast<const wchar_t*>(b);
+        CHARRANGE range{};
+        auto prefix=beforeCaret(control,range);
+        bool pair=!text.empty() && slashKey(text.front()) && !prefix.empty() &&
+                  prefix.back()==L'÷' && calc::commentStart(prefix)==prefix.size();
+        if(pair){
+            prefix.pop_back();
+            text.insert(0,L"/");
+            --range.cpMin;
+            SendMessage(control,EM_EXSETSEL,0,LPARAM(&range));
+        }
+        mathSymbols(text,prefix);
+        if(op && !pair) return CallWindowProc(originalEditor,control,msg,text.front(),b);
+        return CallWindowProc(originalEditor,control,EM_REPLACESEL,msg==EM_REPLACESEL?a:TRUE,LPARAM(text.c_str()));
+    }
     LRESULT result=CallWindowProc(originalEditor,control,msg,a,b);
     // Thumb tracking does not always issue EN_VSCROLL until release.
     if(msg==WM_VSCROLL || msg==WM_MOUSEWHEEL || msg==EM_LINESCROLL)
@@ -545,7 +611,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM a,LPARAM b){
     case WM_WINDOWPOSCHANGED:
         syncSheet(w);
         break;
-    case WM_CREATE:
+    case WM_CREATE:{
         edit=CreateWindowEx(0,MSFTEDIT_CLASS,L"",WS_CHILD|WS_VISIBLE|ES_MULTILINE|
             ES_AUTOVSCROLL|ES_AUTOHSCROLL|WS_VSCROLL|WS_HSCROLL|ES_WANTRETURN,
             0,0,1,1,w,nullptr,GetModuleHandle(nullptr),nullptr);
@@ -554,6 +620,11 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM a,LPARAM b){
                         CLEARTYPE_QUALITY,FIXED_PITCH,L"Consolas");
         font=CreateFont(-px(16),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,
                         CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
+        LOGFONT style{};
+        if(GetObject(font,sizeof(style),&style)){
+            style.lfWeight=FW_BOLD;
+            resultBold=CreateFontIndirect(&style);
+        }
         SendMessage(edit,EM_SETTEXTMODE,TM_RICHTEXT|TM_MULTILEVELUNDO,0);
         originalEditor=reinterpret_cast<WNDPROC>(SetWindowLongPtr(edit,GWLP_WNDPROC,LONG_PTR(editProc)));
         SendMessage(edit,WM_SETFONT,WPARAM(font),TRUE);
@@ -561,6 +632,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM a,LPARAM b){
         SendMessage(edit,EM_SETEVENTMASK,0,ENM_CHANGE|ENM_SCROLL|ENM_SELCHANGE);
         layout(w);
         return 0;
+    }
     case WM_GETMINMAXINFO:
         reinterpret_cast<MINMAXINFO*>(b)->ptMinTrackSize={px(470),px(prefs.panel?400:260)};
         return 0;
@@ -608,7 +680,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM a,LPARAM b){
         if(backdrop) DestroyWindow(backdrop);
         backdrop=nullptr;
         PostQuitMessage(0); return 0;
-    case WM_NCDESTROY: DeleteObject(mono); DeleteObject(font); edit=nullptr; break;
+    case WM_NCDESTROY: DeleteObject(resultBold); DeleteObject(mono); DeleteObject(font); edit=nullptr; break;
     }
     return DefWindowProc(w,msg,a,b);
 }

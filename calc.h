@@ -237,7 +237,16 @@ inline wstring format(Value v,int digits,bool group,Mode mode){
     }
     return s;
 }
+inline size_t commentStart(const wstring& line){
+    auto slash=[](wchar_t c){return c==L'/' || c==L'／';};
+    for(size_t i=0;i<line.size();++i){
+        if(line[i]==L'#' || line[i]==L'＃' ||
+           (slash(line[i]) && slash(line[i+1]))) return i;
+    }
+    return line.size();
+}
 inline wstring evaluate(wstring line,Vars& vars,int digits=-1,bool group=false,Mode mode={},Value* out=nullptr,bool* valid=nullptr){
+    line.resize(commentStart(line));
     if(valid) *valid=false;
     for(auto& c:line){
         if(c>=0xff01 && c<=0xff5e) c-=0xfee0;

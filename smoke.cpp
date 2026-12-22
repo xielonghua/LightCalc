@@ -13,12 +13,41 @@ void CALLBACK inspectAbout(HWND owner,UINT,UINT_PTR timer,DWORD){
     }
     PostMessage(dialog,WM_CLOSE,0,0);
 }
+COLORREF colorAt(int index){
+    SendMessage(edit,EM_SETSEL,index,index+1);
+    CHARFORMAT2 fmt{};
+    fmt.cbSize=sizeof(fmt);
+    SendMessage(edit,EM_GETCHARFORMAT,SCF_SELECTION,LPARAM(&fmt));
+    return fmt.dwEffects&CFE_AUTOCOLOR?CLR_INVALID:fmt.crTextColor;
+}
 int main(){
     HWND w=createApp(GetModuleHandle(nullptr));
     assert(w && edit);
+    SetWindowText(edit,L"8/2 // 注释\r\n# 备注\r\n3");
+    assert(rows.size()==3 && rows[0]==L"4" && rows[1].empty() && rows[2]==L"3");
+    assert(colorAt(0)!=inks[0] && colorAt(4)==inks[0] && colorAt(7)==inks[0]);
+    assert(colorAt(10)==inks[0] && colorAt(15)!=inks[0]);
+    SendMessage(w,WM_COMMAND,Purple,0);
+    assert(colorAt(7)==inks[2]);
+    SendMessage(edit,EM_SETSEL,4,6);
+    SendMessage(edit,EM_REPLACESEL,TRUE,LPARAM(L""));
+    assert(colorAt(5)!=inks[2]);
+    SendMessage(edit,WM_UNDO,0,0);
+    assert(rows[0]==L"4" && colorAt(7)==inks[2]);
+    SendMessage(edit,EM_REDO,0,0);
+    assert(colorAt(5)!=inks[2]);
+    SendMessage(w,WM_COMMAND,Green,0);
+    SetWindowText(edit,L"");
+    for(wchar_t ch:wstring(L"1#x")) SendMessage(edit,WM_CHAR,ch,1);
+    SendMessage(edit,WM_KEYDOWN,VK_RETURN,1);
+    SendMessage(edit,WM_CHAR,VK_RETURN,1);
+    SendMessage(edit,WM_KEYUP,VK_RETURN,1);
+    SendMessage(edit,WM_CHAR,'2',1);
+    assert(rows.size()==2 && rows[0]==L"1" && rows[1]==L"2");
+    assert(colorAt(2)==inks[0] && colorAt(4)!=inks[0]);
     wchar_t title[256]{};
     GetWindowText(w,title,256);
-    assert(wcsstr(title,L"轻算") && wcsstr(title,AUTHOR) && wcsstr(title,EMAIL));
+    assert(wcscmp(title,L"轻算 v" VERSION_TEXT)==0);
     NONCLIENTMETRICS metrics{sizeof(metrics)};
     assert(SystemParametersInfo(SPI_GETNONCLIENTMETRICS,sizeof(metrics),&metrics,0));
     HFONT caption=CreateFontIndirect(&metrics.lfCaptionFont);
@@ -84,7 +113,9 @@ int main(){
     assert(IsWindowVisible(backdrop));
     ShowWindow(w,SW_HIDE);
     assert(!IsWindowVisible(backdrop));
+    SendMessage(w,WM_COMMAND,Blue,0);
     assert(save(w));
+    SendMessage(w,WM_COMMAND,Green,0);
     SendMessage(w,WM_COMMAND,Opaque,0);
     SendMessage(w,WM_COMMAND,Pin,0);
     assert(!(GetWindowLong(w,GWL_EXSTYLE)&(WS_EX_LAYERED|WS_EX_TOPMOST)));
@@ -92,6 +123,7 @@ int main(){
     restore(w);
     options(w);
     assert(pinned && transparency==30);
+    assert(inkIndex==1);
     SendMessage(w,WM_COMMAND,Pin,0);
     SendMessage(w,WM_COMMAND,Opaque,0);
     assert(rows.size()==4 && rows[1]==L"20.00");
@@ -141,7 +173,17 @@ int main(){
     for(int i=0;i<200;++i) many+=std::to_wstring(i)+L"\r\n";
     SetWindowText(edit,many.c_str());
     assert(rows.size()==201 && rows[199]==L"199.00");
+    ShowWindow(w,SW_SHOWNOACTIVATE);
+    UpdateWindow(w);
     SendMessage(edit,EM_LINESCROLL,0,70);
+    RECT dirty;
+    assert(GetUpdateRect(w,&dirty,FALSE));
+    UpdateWindow(w);
+    for(int i=0;i<12;++i){
+        SendMessage(edit,WM_MOUSEWHEEL,MAKEWPARAM(0,-WHEEL_DELTA),0);
+        UpdateWindow(w);
+    }
+    ShowWindow(w,SW_HIDE);
     int first=int(SendMessage(edit,EM_GETFIRSTVISIBLELINE,0,0));
     assert(first>0 && lineY(first)<top()+px(25));
     assert(GetClassLongPtr(w,GCLP_HICON));

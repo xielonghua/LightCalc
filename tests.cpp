@@ -63,6 +63,14 @@ using namespace std; using namespace calc; int main(){
     check(L"hex(1.25)",L"需要整数");
     check(L"1.5&2",L"需要整数");
     check(L"hex(0xff+1)",L"0x100");
+    check(L"// 总价",L"");
+    check(L"  # 单价=999",L"");
+    check(L"单价*2 // 折前",L"71.2");
+    check(L"8/2 # 除法",L"4");
+    check(L"hex(255) // 地址",L"0xFF");
+    check(L"1+ # 未完成",L"格式错误");
+    check(L"0b11／／中文",L"3");
+    check(L"＃中文注释",L"");
     mode.bits=8;
     check(L"~0xf",L"240");
     check(L"1<<8",L"移位越界");

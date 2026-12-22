@@ -4,6 +4,7 @@
 #define _WIN32_WINNT 0x0601
 #include <windows.h>
 #include <richedit.h>
+#include <tom.h>
 #include <vector>
 #include <algorithm>
 #include "calc.h"
@@ -13,7 +14,11 @@ using std::wstring;
 enum Command {Undo=101,Redo,SelectAll,CopyResult,Clear,Auto,Fixed2,Fixed4,Fixed6,Group,Pin,Remember,Help,About,
               Opaque,Glass15,Glass25,Glass30,Glass50,
               Panel,Width8,Width16,Width32,Width64,SignedMode,Upper,Prefix,Padding,
-              Follow,Decimal,Hex,Octal,Binary,CopyHex,CopyDec,CopyOct,CopyBin};
+              Follow,Decimal,Hex,Octal,Binary,CopyHex,CopyDec,CopyOct,CopyBin,
+              Green,Blue,Purple,Gray};
+constexpr COLORREF inks[]={RGB(20,112,58),RGB(25,87,175),RGB(122,54,157),RGB(88,98,109)};
+DWORD inkIndex=0;
+HMENU inkMenu;
 constexpr int bases[]={0,10,16,8,2};
 constexpr int panelBases[]={16,10,8,2};
 struct Preferences {
@@ -46,8 +51,48 @@ wstring content(){
     s.resize(GetWindowText(edit,s.data(),int(s.size())));
     return s;
 }
+// TOM ranges leave the live selection and scroll position alone.
+void colorRange(ITextDocument* doc,long start,long end,long color){
+    if(start>=end) return;
+    ITextRange* range=nullptr;
+    if(FAILED(doc->Range(start,end,&range))) return;
+    ITextFont* face=nullptr;
+    if(SUCCEEDED(range->GetFont(&face))){
+        long old=0;
+        if(SUCCEEDED(face->GetForeColor(&old)) && old!=color) face->SetForeColor(color);
+        face->Release();
+    }
+    range->Release();
+}
+void highlight(const std::vector<CHARRANGE>& comments,long length){
+    IUnknown* ole=nullptr;
+    if(!SendMessage(edit,EM_GETOLEINTERFACE,0,LPARAM(&ole))) return;
+    ITextDocument* doc=nullptr;
+    ole->QueryInterface(IID_PPV_ARGS(&doc));
+    ole->Release();
+    if(!doc) return;
+    long count=0;
+    if(SUCCEEDED(doc->Undo(tomSuspend,&count))){
+        doc->Freeze(&count);
+        long pos=0;
+        for(auto span:comments){
+            colorRange(doc,pos,span.cpMin,tomAutoColor);
+            colorRange(doc,span.cpMin,span.cpMax,long(inks[inkIndex]));
+            pos=span.cpMax;
+        }
+        colorRange(doc,pos,length,tomAutoColor);
+        doc->Unfreeze(&count);
+        doc->Undo(tomResume,&count);
+    }
+    doc->Release();
+}
 void refresh(HWND w){
+    static bool updating=false;
+    if(updating) return;
+    updating=true;
     auto s=content();
+    std::vector<CHARRANGE> comments;
+    long offset=0;
     rows.clear();
     values.clear();
     calc::Vars vars;
@@ -55,11 +100,18 @@ void refresh(HWND w){
     for(size_t i=0;i<=s.size();++i){
         if(i<s.size() && s[i]!=L'\r' && s[i]!=L'\n') continue;
         Result row;
-        rows.push_back(calc::evaluate(s.substr(start,i-start),vars,digits,group,prefs.mode(),&row.value,&row.valid));
+        auto line=s.substr(start,i-start);
+        size_t marker=calc::commentStart(line);
+        if(marker<line.size()) comments.push_back({offset+long(marker),offset+long(line.size())});
+        // Rich Edit stores a paragraph break as one character even for CRLF input.
+        offset+=long(line.size())+1;
+        rows.push_back(calc::evaluate(std::move(line),vars,digits,group,prefs.mode(),&row.value,&row.valid));
         values.push_back(row);
         if(i+1<s.size() && s[i]==L'\r' && s[i+1]==L'\n') ++i;
         start=i+1;
     }
+    highlight(comments,offset-1);
+    updating=false;
     InvalidateRect(w,nullptr,FALSE);
 }
 int current(){
@@ -118,6 +170,12 @@ HMENU menus(){
     AppendMenu(glassMenu,0,Glass30,L"30%");
     AppendMenu(glassMenu,0,Glass50,L"50%");
     AppendMenu(s,MF_POPUP,UINT_PTR(glassMenu),L"背景透明度");
+    inkMenu=CreatePopupMenu();
+    AppendMenu(inkMenu,0,Green,L"绿色（默认）");
+    AppendMenu(inkMenu,0,Blue,L"蓝色");
+    AppendMenu(inkMenu,0,Purple,L"紫色");
+    AppendMenu(inkMenu,0,Gray,L"灰色");
+    AppendMenu(s,MF_POPUP,UINT_PTR(inkMenu),L"注释颜色");
     AppendMenu(s,0,Remember,L"退出时记住算式");
     AppendMenu(bar,MF_POPUP,UINT_PTR(e),L"编辑(&E)");
     AppendMenu(bar,MF_POPUP,UINT_PTR(s),L"设置(&S)");
@@ -200,6 +258,7 @@ void applyGlass(HWND w){
     RedrawWindow(w,nullptr,nullptr,RDW_INVALIDATE|RDW_FRAME|RDW_ALLCHILDREN|RDW_ERASE);
 }
 void options(HWND w){
+    CheckMenuRadioItem(inkMenu,Green,Gray,Green+inkIndex,MF_BYCOMMAND);
     HMENU radix=GetSubMenu(GetMenu(w),2);
     CheckMenuRadioItem(radix,Width8,Width64,Width8+prefs.width,MF_BYCOMMAND);
     CheckMenuRadioItem(radix,Follow,Binary,Follow+prefs.output,MF_BYCOMMAND);
@@ -236,6 +295,7 @@ void eraseDraft(){
 }
 struct Settings {RECT rect; int precision,grouped,restore,above;};
 bool save(HWND w){
+    if(RegSetKeyValue(HKEY_CURRENT_USER,key,L"CommentColor",REG_DWORD,&inkIndex,sizeof(inkIndex))) return false;
     WINDOWPLACEMENT wp{sizeof(wp)};
     GetWindowPlacement(w,&wp);
     if(RegSetKeyValue(HKEY_CURRENT_USER,key,L"Radix",REG_BINARY,&prefs,sizeof(prefs))) return false;
@@ -250,6 +310,9 @@ bool save(HWND w){
     return true;
 }
 void restore(HWND w){
+    DWORD inkBytes=sizeof(inkIndex);
+    if(RegGetValue(HKEY_CURRENT_USER,key,L"CommentColor",RRF_RT_REG_DWORD,nullptr,&inkIndex,&inkBytes)
+       || inkIndex>=_countof(inks)) inkIndex=0;
     Preferences saved{};
     DWORD length=sizeof(saved);
     prefs={};
@@ -312,9 +375,25 @@ int panelHit(int x,int y,int width){
         return CopyHex+std::min(3,(y-px(40))/px(32));
     return 0;
 }
+void invalidateRows(HWND w,bool selection){
+    RECT area;
+    GetClientRect(w,&area);
+    area.top=top();
+    if(!selection) area.bottom-=bottom();
+    InvalidateRect(w,&area,FALSE);
+}
 void paint(HWND w){
     PAINTSTRUCT ps;
-    HDC dc=BeginPaint(w,&ps);
+    HDC target=BeginPaint(w,&ps);
+    RECT dirty=ps.rcPaint;
+    int dx=dirty.right-dirty.left,dy=dirty.bottom-dirty.top;
+    if(dx<=0 || dy<=0){EndPaint(w,&ps); return;}
+    // Present the gutter and results together, without exposing the background fill.
+    HDC buffer=CreateCompatibleDC(target);
+    HBITMAP bitmap=buffer?CreateCompatibleBitmap(target,dx,dy):nullptr;
+    HGDIOBJ prior=bitmap?SelectObject(buffer,bitmap):nullptr;
+    HDC dc=prior?buffer:target;
+    if(prior) SetViewportOrgEx(dc,-dirty.left,-dirty.top,nullptr);
     RECT r;
     GetClientRect(w,&r);
     int width=r.right,height=r.bottom-bottom();
@@ -383,6 +462,12 @@ void paint(HWND w){
     label({px(12),height,width,r.bottom},L"第 "+std::to_wstring(selected+1)+L" 行",muted);
     label({px(100),height,width-px(16),r.bottom},pinned?L"已置顶   ·   F2 取消置顶":L"双击结果复制   ·   F1 用法",muted,DT_RIGHT);
     SelectObject(dc,old);
+    if(prior){
+        BitBlt(target,dirty.left,dirty.top,dx,dy,buffer,dirty.left,dirty.top,SRCCOPY);
+        SelectObject(buffer,prior);
+    }
+    if(bitmap) DeleteObject(bitmap);
+    if(buffer) DeleteDC(buffer);
     EndPaint(w,&ps);
 }
 void command(HWND w,int id){
@@ -420,7 +505,8 @@ void command(HWND w,int id){
     }
     case Help:
         MessageBox(w,L"每行输入一个算式，按 Enter 换行。试试连续输入：\n\n"
-                     L"单价 = 35.6\n数量 = 120\n单价 * 数量 * 85%\n\n"
+                     L"单价 = 35.6  // 每件价格\n数量 = 120\n单价 * 数量 * 85%  # 折后总价\n\n"
+                     L"用 // 或 # 写整行或行尾注释，可在设置中更改颜色。\n"
                      L"支持 +  −  ×  ÷  ^  ( )，15% 表示 0.15。\n"
                      L"函数有 sqrt、abs、round、ln、log（常用对数）\n"
                      L"以及 sin、cos、tan（弧度），圆周率为 pi。\n\n"
@@ -434,12 +520,25 @@ void command(HWND w,int id){
     default:
         if(id>=Width8 && id<=Width64) prefs.width=id-Width8;
         if(id>=Follow && id<=Binary) prefs.output=id-Follow;
+        if(id>=Green && id<=Gray) inkIndex=id-Green;
         if(id>=Auto && id<=Fixed6) digits=id==Auto?-1:(id-Auto)*2;
         if(id>=Opaque && id<=Glass50) transparency=levels[id-Opaque];
         break;
     }
     options(w);
     SetFocus(edit);
+}
+// Rich text is only for local syntax colors. Never import clipboard formatting.
+WNDPROC originalEditor;
+LRESULT CALLBACK editProc(HWND control,UINT msg,WPARAM a,LPARAM b){
+    if(msg==WM_PASTE || (msg==WM_CHAR && a==22) ||
+       (msg==WM_KEYDOWN && a==VK_INSERT && GetKeyState(VK_SHIFT)<0))
+        return CallWindowProc(originalEditor,control,EM_PASTESPECIAL,CF_UNICODETEXT,0);
+    LRESULT result=CallWindowProc(originalEditor,control,msg,a,b);
+    // Thumb tracking does not always issue EN_VSCROLL until release.
+    if(msg==WM_VSCROLL || msg==WM_MOUSEWHEEL || msg==EM_LINESCROLL)
+        invalidateRows(GetParent(control),false);
+    return result;
 }
 LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM a,LPARAM b){
     switch(msg){
@@ -455,10 +554,11 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM a,LPARAM b){
                         CLEARTYPE_QUALITY,FIXED_PITCH,L"Consolas");
         font=CreateFont(-px(16),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,
                         CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
-        SendMessage(edit,EM_SETTEXTMODE,TM_PLAINTEXT|TM_MULTILEVELUNDO,0);
+        SendMessage(edit,EM_SETTEXTMODE,TM_RICHTEXT|TM_MULTILEVELUNDO,0);
+        originalEditor=reinterpret_cast<WNDPROC>(SetWindowLongPtr(edit,GWLP_WNDPROC,LONG_PTR(editProc)));
         SendMessage(edit,WM_SETFONT,WPARAM(font),TRUE);
         SendMessage(edit,EM_EXLIMITTEXT,0,limit);
-        SendMessage(edit,EM_SETEVENTMASK,0,ENM_CHANGE|ENM_SCROLL|ENM_SELCHANGE|ENM_UPDATE);
+        SendMessage(edit,EM_SETEVENTMASK,0,ENM_CHANGE|ENM_SCROLL|ENM_SELCHANGE);
         layout(w);
         return 0;
     case WM_GETMINMAXINFO:
@@ -471,10 +571,13 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM a,LPARAM b){
             if(HIWORD(a)==EN_CHANGE) refresh(w);
             else if(HIWORD(a)==EN_MAXTEXT)
                 MessageBox(w,L"已达输入上限，超出部分未录入。",L"轻算",MB_ICONWARNING);
-            else InvalidateRect(w,nullptr,FALSE);
+            else if(HIWORD(a)==EN_VSCROLL) invalidateRows(w,false);
         } else if(!b) command(w,LOWORD(a));
         return 0;
-    case WM_NOTIFY: InvalidateRect(w,nullptr,FALSE); return 0;
+    case WM_NOTIFY:
+        if(reinterpret_cast<NMHDR*>(b)->code==EN_SELCHANGE) invalidateRows(w,true);
+        return 0;
+    case WM_ERASEBKGND: return 1;
     case WM_PAINT: paint(w); return 0;
     case WM_LBUTTONDOWN:{
         if(prefs.panel){
@@ -529,7 +632,7 @@ HWND createApp(HINSTANCE h){
     wc.lpfnWndProc=windowProc;
     wc.lpszClassName=L"LightCalcDesktop";
     RegisterClass(&wc);
-    return CreateWindow(wc.lpszClassName,L"轻算  ·  " AUTHOR L"  |  " EMAIL,
+    return CreateWindow(wc.lpszClassName,L"轻算 v" VERSION_TEXT,
         WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
         CW_USEDEFAULT,CW_USEDEFAULT,px(720),px(480),nullptr,menus(),h,nullptr);
 }

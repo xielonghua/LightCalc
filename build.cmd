@@ -24,6 +24,8 @@ if "%1"=="smoke" (
  build\smoke.exe || exit /b 1
  exit /b 0
 )
-cl %flags% main.cpp build\app.res user32.lib gdi32.lib advapi32.lib /Fe:LightCalc.exe /link /LTCG /SUBSYSTEM:WINDOWS,6.01 /OPT:REF /OPT:ICF || exit /b 1
-dumpbin /imports LightCalc.exe >build\imports.txt
-dumpbin /headers LightCalc.exe >build\headers.txt
+set "output=LightCalc.exe"
+if "%1"=="stage" set "output=build\LightCalc.exe"
+cl %flags% main.cpp build\app.res user32.lib gdi32.lib advapi32.lib /Fe:%output% /link /LTCG /SUBSYSTEM:WINDOWS,6.01 /OPT:REF /OPT:ICF || exit /b 1
+dumpbin /imports %output% >build\imports.txt
+dumpbin /headers %output% >build\headers.txt

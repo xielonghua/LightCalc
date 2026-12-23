@@ -3,6 +3,8 @@
 #define NOMINMAX
 #define _WIN32_WINNT 0x0601
 #include <windows.h>
+#include <dwmapi.h>
+#pragma comment(lib,"dwmapi.lib")
 #include <richedit.h>
 #include <tom.h>
 #include <vector>
@@ -236,6 +238,7 @@ LRESULT CALLBACK sheetProc(HWND sheet,UINT msg,WPARAM a,LPARAM b){
 }
 void applyGlass(HWND w){
     LONG style=GetWindowLong(w,GWL_EXSTYLE);
+    bool wasLayered=(style&WS_EX_LAYERED)!=0;
     if(transparency){
         if(!backdrop){
             WNDCLASS wc{};
@@ -248,11 +251,23 @@ void applyGlass(HWND w){
             backdrop=CreateWindowEx(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_LAYERED,
                 wc.lpszClassName,nullptr,WS_POPUP,0,0,0,0,nullptr,nullptr,wc.hInstance,nullptr);
         }
-        SetWindowLong(w,GWL_EXSTYLE,style|WS_EX_LAYERED);
+        if(!wasLayered){
+            // Keep the caption in the opaque Win32 frame. A compositor-drawn
+            // caption on a color-keyed window can pass input to windows below.
+            DWMNCRENDERINGPOLICY policy=DWMNCRP_DISABLED;
+            DwmSetWindowAttribute(w,DWMWA_NCRENDERING_POLICY,&policy,sizeof(policy));
+            SetWindowLong(w,GWL_EXSTYLE,style|WS_EX_LAYERED);
+        }
         if(!backdrop || !SetLayeredWindowAttributes(backdrop,0,BYTE((255*(100-transparency)+50)/100),LWA_ALPHA)
            || !SetLayeredWindowAttributes(w,paper,255,LWA_COLORKEY)) transparency=0;
     }
-    if(!transparency) SetWindowLong(w,GWL_EXSTYLE,style&~WS_EX_LAYERED);
+    if(!transparency){
+        SetWindowLong(w,GWL_EXSTYLE,style&~WS_EX_LAYERED);
+        DWMNCRENDERINGPOLICY policy=DWMNCRP_USEWINDOWSTYLE;
+        DwmSetWindowAttribute(w,DWMWA_NCRENDERING_POLICY,&policy,sizeof(policy));
+    }
+    if(wasLayered!=bool(transparency))
+        SetWindowPos(w,nullptr,0,0,0,0,SWP_FRAMECHANGED|SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
     SendMessage(edit,EM_SETBKGNDCOLOR,!transparency,paper);
     syncSheet(w);
     RedrawWindow(w,nullptr,nullptr,RDW_INVALIDATE|RDW_FRAME|RDW_ALLCHILDREN|RDW_ERASE);

@@ -20,6 +20,21 @@ COLORREF colorAt(int index){
     SendMessage(edit,EM_GETCHARFORMAT,SCF_SELECTION,LPARAM(&fmt));
     return fmt.dwEffects&CFE_AUTOCOLOR?CLR_INVALID:fmt.crTextColor;
 }
+bool captionWorks(HWND w){
+    UpdateWindow(w);
+    RECT r{};
+    GetWindowRect(w,&r);
+    int y=r.top+GetSystemMetrics(SM_CYFRAME)+GetSystemMetrics(SM_CXPADDEDBORDER)+GetSystemMetrics(SM_CYCAPTION)/2;
+    int x=(r.left+r.right)/2;
+    int closeX=r.right-GetSystemMetrics(SM_CXSIZE)/2-GetSystemMetrics(SM_CXFRAME);
+    for(int pos:{x,closeX}){
+        auto hit=SendMessage(w,WM_NCHITTEST,0,MAKELPARAM(pos,y));
+        bool ours=WindowFromPoint({pos,y})==w;
+        printf("caption %d, hit %ld, ours %d\n",pos,long(hit),int(ours));
+        if(!ours || hit!=(pos==x?HTCAPTION:HTCLOSE)) return false;
+    }
+    return true;
+}
 int main(){
     HWND w=createApp(GetModuleHandle(nullptr));
     assert(w && edit);
@@ -106,6 +121,7 @@ int main(){
     ShowWindow(w,SW_SHOWNOACTIVATE);
     UpdateWindow(w);
     UpdateWindow(backdrop);
+    assert(captionWorks(w));
     assert(IsWindowVisible(backdrop));
     assert(GetWindowLong(backdrop,GWL_EXSTYLE)&WS_EX_TOPMOST);
     RECT area;
@@ -131,11 +147,28 @@ int main(){
     assert(resultColor(2)!=RGB(171,57,43));
     SendMessage(w,WM_COMMAND,Opaque,0);
     assert(resultColor(1)==RGB(0,104,90));
+    assert(captionWorks(w));
     SendMessage(w,WM_COMMAND,Glass30,0);
+    assert(captionWorks(w));
+    SendMessage(w,WM_COMMAND,Panel,0);
+    assert(captionWorks(w));
+    SendMessage(w,WM_COMMAND,Panel,0);
     ShowWindow(w,SW_MINIMIZE);
     assert(!IsWindowVisible(backdrop));
     ShowWindow(w,SW_RESTORE);
     assert(IsWindowVisible(backdrop));
+    assert(captionWorks(w));
+    HWND peer=CreateWindow(L"STATIC",L"",WS_POPUP,0,0,1,1,nullptr,nullptr,GetModuleHandle(nullptr),nullptr);
+    assert(peer);
+    for(int i=0;i<5;++i){
+        SetActiveWindow(w);
+        ShowWindow(peer,SW_SHOW);
+        SetActiveWindow(peer);
+        assert(GetActiveWindow()!=w && captionWorks(w));
+        SetActiveWindow(w);
+        assert(captionWorks(w));
+    }
+    DestroyWindow(peer);
     ShowWindow(w,SW_HIDE);
     assert(!IsWindowVisible(backdrop));
     SendMessage(w,WM_COMMAND,Blue,0);

@@ -7,6 +7,8 @@
 #pragma comment(lib,"dwmapi.lib")
 #include <richedit.h>
 #include <tom.h>
+#include <commctrl.h>
+#pragma comment(lib,"comctl32.lib")
 #include <vector>
 #include <algorithm>
 #include "calc.h"
@@ -17,7 +19,7 @@ enum Command {Undo=101,Redo,SelectAll,CopyResult,Clear,Auto,Fixed2,Fixed4,Fixed6
               Opaque,Glass15,Glass25,Glass30,Glass50,
               Panel,Width8,Width16,Width32,Width64,SignedMode,Upper,Prefix,Padding,
               Follow,Decimal,Hex,Octal,Binary,CopyHex,CopyDec,CopyOct,CopyBin,
-              Green,Blue,Purple,Gray};
+              Green,Blue,Purple,Gray,NewPage,ClosePage,RenamePage,NextPage,PrevPage};
 constexpr COLORREF inks[]={RGB(20,112,58),RGB(25,87,175),RGB(122,54,157),RGB(88,98,109)};
 DWORD inkIndex=0;
 HMENU inkMenu;
@@ -44,13 +46,14 @@ bool group=false,pinned=true,remember=true;
 constexpr int limit=65535;
 const wchar_t* key=L"Software\\LightCalcDesktop";
 int px(int n){return MulDiv(n,scale,96);}
-int top(){return px(40);}
+int tabHeight(){return px(34);}
+int top(){return tabHeight()+px(40);}
 int left(){return px(54);}
 int bottom(){return px(prefs.panel?222:32);}
 
-wstring content(){
-    wstring s(GetWindowTextLength(edit)+1,0);
-    s.resize(GetWindowText(edit,s.data(),int(s.size())));
+wstring content(HWND control=edit){
+    wstring s(GetWindowTextLength(control)+1,0);
+    s.resize(GetWindowText(control,s.data(),int(s.size())));
     return s;
 }
 // TOM ranges leave the live selection and scroll position alone.
@@ -194,6 +197,14 @@ HMENU menus(){
     AppendMenu(radix,0,Prefix,L"显示进制前缀");
     AppendMenu(radix,0,Padding,L"面板 HEX / BIN 补零");
     AppendMenu(bar,MF_POPUP,UINT_PTR(radix),L"进制(&B)");
+    HMENU pagesMenu=CreatePopupMenu();
+    AppendMenu(pagesMenu,0,NewPage,L"新建页面\tCtrl+T");
+    AppendMenu(pagesMenu,0,RenamePage,L"重命名页面\tCtrl+Shift+R");
+    AppendMenu(pagesMenu,0,ClosePage,L"关闭当前页\tCtrl+W");
+    AppendMenu(pagesMenu,MF_SEPARATOR,0,nullptr);
+    AppendMenu(pagesMenu,0,NextPage,L"下一页\tCtrl+Tab");
+    AppendMenu(pagesMenu,0,PrevPage,L"上一页\tCtrl+Shift+Tab");
+    AppendMenu(bar,MF_POPUP,UINT_PTR(pagesMenu),L"页面(&P)");
     AppendMenu(bar,0,Help,L"用法(&H)");
     AppendMenu(bar,0,About,L"关于(&A)");
     return bar;
@@ -295,16 +306,18 @@ void options(HWND w){
     if(prefs.panel && !IsIconic(w) && !IsZoomed(w)){
         RECT r;
         GetWindowRect(w,&r);
-        if(r.bottom-r.top<px(400)) SetWindowPos(w,nullptr,0,0,r.right-r.left,px(400),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+        if(r.bottom-r.top<px(434)) SetWindowPos(w,nullptr,0,0,r.right-r.left,px(434),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
     }
     layout(w);
     syncSheet(w);
     refresh(w);
 }
+#include "pages.h"
 void eraseDraft(){
     HKEY k;
     if(RegOpenKeyEx(HKEY_CURRENT_USER,key,0,KEY_SET_VALUE,&k)==ERROR_SUCCESS){
         RegDeleteValue(k,L"Text");
+        RegDeleteValue(k,L"PagesV1");
         RegCloseKey(k);
     }
 }
@@ -317,10 +330,7 @@ bool save(HWND w){
     Settings cfg{wp.rcNormalPosition,digits,group,remember,pinned};
     if(RegSetKeyValue(HKEY_CURRENT_USER,key,L"Transparency",REG_DWORD,&transparency,sizeof(transparency))) return false;
     if(RegSetKeyValue(HKEY_CURRENT_USER,key,L"Settings",REG_BINARY,&cfg,sizeof(cfg))) return false;
-    if(remember){
-        auto s=content();
-        return ERROR_SUCCESS==RegSetKeyValue(HKEY_CURRENT_USER,key,L"Text",REG_SZ,s.c_str(),DWORD((s.size()+1)*2));
-    }
+    if(remember) return savePages();
     eraseDraft();
     return true;
 }
@@ -357,7 +367,7 @@ void restore(HWND w){
     group=cfg.grouped!=0;
     remember=cfg.restore!=0;
     if(savedGlass) pinned=cfg.above!=0;
-    if(remember){
+    if(remember && !restorePages(w)){
         wstring s(limit*2+1,0);
         size=DWORD(s.size()*2);
         if(!RegGetValue(HKEY_CURRENT_USER,key,L"Text",RRF_RT_REG_SZ,nullptr,s.data(),&size))
@@ -368,6 +378,11 @@ void layout(HWND w){
     RECT r;
     GetClientRect(w,&r);
     split=r.right-std::min(px(300),std::max(px(185),int(r.right/3)));
+    MoveWindow(tabs,0,0,std::max(1,int(r.right)-px(76)),tabHeight(),TRUE);
+    MoveWindow(addButton,r.right-px(76),0,px(76)-px(38),tabHeight(),TRUE);
+    MoveWindow(closeButton,r.right-px(38),0,px(38),tabHeight(),TRUE);
+    EnableWindow(closeButton,pages.size()>1);
+    EnableMenuItem(GetMenu(w),ClosePage,pages.size()>1?MF_ENABLED:MF_GRAYED);
     MoveWindow(edit,left(),top(),std::max(1,split-left()),
                std::max(1,int(r.bottom)-top()-bottom()),TRUE);
     InvalidateRect(w,nullptr,FALSE);
@@ -427,8 +442,8 @@ void paint(HWND w){
     if(transparency) fill({0,top(),width,height},paper);
     else fill({split,top(),width,height},RGB(240,249,246));
     fill({0,0,width,top()},ink);
-    label({left(),0,split,top()},L"算式",RGB(255,255,255));
-    label({split,0,width-px(16),top()},L"结果",RGB(152,235,211),DT_RIGHT);
+    label({left(),tabHeight(),split,top()},L"算式",RGB(255,255,255));
+    label({split,tabHeight(),width-px(16),top()},L"结果",RGB(152,235,211),DT_RIGHT);
     int selected=current();
     SaveDC(dc);
     IntersectClipRect(dc,0,top(),width,height);
@@ -491,6 +506,7 @@ void paint(HWND w){
     EndPaint(w,&ps);
 }
 void command(HWND w,int id){
+    if(id>=NewPage && id<=PrevPage){pageCommand(w,id); return;}
     if(id>=CopyHex && id<=CopyBin){
         copyText(w,converted(current(),panelBases[id-CopyHex],false));
         return;
@@ -531,6 +547,8 @@ void command(HWND w,int id){
                      L"函数有 sqrt、abs、round、ln、log（常用对数）\n"
                      L"以及 sin、cos、tan（弧度），圆周率为 pi。\n\n"
                      L"双击结果或按 Ctrl+Enter 复制显示值。\n"
+                     L"Ctrl+T 新建页，Ctrl+Tab 切换，Ctrl+W 关闭。\n"
+                     L"双击标签重命名。各页变量独立，显示设置共享。\n"
                      L"F2 切换置顶，可在设置中调整背景透明度。\n"
                      L"F3 进制面板，点击位宽、符号或复制。\n"
                      L"例：hex(0b1010 + 0xFF, 4)、0o77 & 15、1 << 3\n"
@@ -621,16 +639,24 @@ LRESULT CALLBACK editProc(HWND control,UINT msg,WPARAM a,LPARAM b){
         invalidateRows(GetParent(control),false);
     return result;
 }
+HWND createEditor(HWND w){
+    HWND control=CreateWindowEx(0,MSFTEDIT_CLASS,L"",WS_CHILD|ES_MULTILINE|
+        ES_AUTOVSCROLL|ES_AUTOHSCROLL|WS_VSCROLL|WS_HSCROLL|ES_WANTRETURN,
+        0,0,1,1,w,nullptr,GetModuleHandle(nullptr),nullptr);
+    if(!control) return nullptr;
+    SendMessage(control,EM_SETTEXTMODE,TM_RICHTEXT|TM_MULTILEVELUNDO,0);
+    originalEditor=reinterpret_cast<WNDPROC>(SetWindowLongPtr(control,GWLP_WNDPROC,LONG_PTR(editProc)));
+    SendMessage(control,WM_SETFONT,WPARAM(font),TRUE);
+    SendMessage(control,EM_EXLIMITTEXT,0,limit);
+    SendMessage(control,EM_SETEVENTMASK,0,ENM_CHANGE|ENM_SCROLL|ENM_SELCHANGE);
+    return control;
+}
 LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM a,LPARAM b){
     switch(msg){
     case WM_WINDOWPOSCHANGED:
         syncSheet(w);
         break;
     case WM_CREATE:{
-        edit=CreateWindowEx(0,MSFTEDIT_CLASS,L"",WS_CHILD|WS_VISIBLE|ES_MULTILINE|
-            ES_AUTOVSCROLL|ES_AUTOHSCROLL|WS_VSCROLL|WS_HSCROLL|ES_WANTRETURN,
-            0,0,1,1,w,nullptr,GetModuleHandle(nullptr),nullptr);
-        if(!edit) return -1;
         mono=CreateFont(-px(14),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,
                         CLEARTYPE_QUALITY,FIXED_PITCH,L"Consolas");
         font=CreateFont(-px(16),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,
@@ -640,29 +666,64 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM a,LPARAM b){
             style.lfWeight=FW_BOLD;
             resultBold=CreateFontIndirect(&style);
         }
-        SendMessage(edit,EM_SETTEXTMODE,TM_RICHTEXT|TM_MULTILEVELUNDO,0);
-        originalEditor=reinterpret_cast<WNDPROC>(SetWindowLongPtr(edit,GWLP_WNDPROC,LONG_PTR(editProc)));
-        SendMessage(edit,WM_SETFONT,WPARAM(font),TRUE);
-        SendMessage(edit,EM_EXLIMITTEXT,0,limit);
-        SendMessage(edit,EM_SETEVENTMASK,0,ENM_CHANGE|ENM_SCROLL|ENM_SELCHANGE);
+        edit=createEditor(w);
+        tabs=CreateWindowEx(0,WC_TABCONTROL,L"",WS_CHILD|WS_VISIBLE|WS_CLIPCHILDREN|TCS_SINGLELINE|TCS_FOCUSNEVER,
+            0,0,1,1,w,nullptr,GetModuleHandle(nullptr),nullptr);
+        auto button=[&](const wchar_t* label,int id){
+            return CreateWindow(L"BUTTON",label,WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,0,0,1,1,
+                w,HMENU(INT_PTR(id)),GetModuleHandle(nullptr),nullptr);
+        };
+        addButton=button(L"＋",NewPage);
+        closeButton=button(L"×",ClosePage);
+        if(!edit || !tabs || !addButton || !closeButton) return -1;
+        tabFont=CreateFont(-px(14),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,
+                           CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
+        for(HWND child:{tabs,addButton,closeButton}){
+            SetWindowSubclass(child,stripProc,1,0);
+            SendMessage(child,WM_SETFONT,WPARAM(tabFont),TRUE);
+        }
+        TabCtrl_SetPadding(tabs,px(19),px(4));
+        TabCtrl_SetMinTabWidth(tabs,px(88));
+        TabCtrl_SetItemSize(tabs,0,tabHeight()-px(2));
+        pages={{L"算页 1",{},edit}};
+        activePage=0;
+        putTab(0,true);
+        ShowWindow(edit,SW_SHOWNA);
         layout(w);
         return 0;
     }
     case WM_GETMINMAXINFO:
-        reinterpret_cast<MINMAXINFO*>(b)->ptMinTrackSize={px(470),px(prefs.panel?400:260)};
+        reinterpret_cast<MINMAXINFO*>(b)->ptMinTrackSize={px(470),px(prefs.panel?434:294)};
         return 0;
     case WM_SIZE: if(edit && a!=SIZE_MINIMIZED) layout(w); return 0;
     case WM_SETFOCUS: SetFocus(edit); return 0;
     case WM_COMMAND:
-        if(b && HWND(b)==edit){
+        if(b && (HWND(b)==addButton || HWND(b)==closeButton)){
+            if(HIWORD(a)==BN_CLICKED) pageCommand(w,LOWORD(a));
+        } else if(b && HWND(b)==edit){
             if(HIWORD(a)==EN_CHANGE) refresh(w);
             else if(HIWORD(a)==EN_MAXTEXT)
                 MessageBox(w,L"已达输入上限，超出部分未录入。",L"轻算",MB_ICONWARNING);
             else if(HIWORD(a)==EN_VSCROLL) invalidateRows(w,false);
         } else if(!b) command(w,LOWORD(a));
         return 0;
+    case WM_DRAWITEM:
+        if(a==NewPage || a==ClosePage){
+            drawTabButton(*reinterpret_cast<DRAWITEMSTRUCT*>(b));
+            return TRUE;
+        }
+        break;
     case WM_NOTIFY:
-        if(reinterpret_cast<NMHDR*>(b)->code==EN_SELCHANGE) invalidateRows(w,true);
+        if(reinterpret_cast<NMHDR*>(b)->hwndFrom==tabs){
+            UINT code=reinterpret_cast<NMHDR*>(b)->code;
+            if(code==TCN_SELCHANGE) selectPage(w,TabCtrl_GetCurSel(tabs));
+            if(code==NM_DBLCLK){
+                TCHITTESTINFO hit{};
+                GetCursorPos(&hit.pt);
+                ScreenToClient(tabs,&hit.pt);
+                if(TabCtrl_HitTest(tabs,&hit)==activePage) pageCommand(w,RenamePage);
+            }
+        } else if(reinterpret_cast<NMHDR*>(b)->code==EN_SELCHANGE) invalidateRows(w,true);
         return 0;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: paint(w); return 0;
@@ -695,11 +756,13 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM a,LPARAM b){
         if(backdrop) DestroyWindow(backdrop);
         backdrop=nullptr;
         PostQuitMessage(0); return 0;
-    case WM_NCDESTROY: DeleteObject(resultBold); DeleteObject(mono); DeleteObject(font); edit=nullptr; break;
+    case WM_NCDESTROY: DeleteObject(tabFont); DeleteObject(resultBold); DeleteObject(mono); DeleteObject(font); edit=nullptr; break;
     }
     return DefWindowProc(w,msg,a,b);
 }
 HWND createApp(HINSTANCE h){
+    INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_TAB_CLASSES};
+    if(!InitCommonControlsEx(&controls)) return nullptr;
     SetProcessDPIAware();
     HDC dc=GetDC(nullptr);
     scale=GetDeviceCaps(dc,LOGPIXELSX);
@@ -733,6 +796,16 @@ int WINAPI wWinMain(HINSTANCE h,HINSTANCE,LPWSTR,int show){
     MSG msg{};
     while(GetMessage(&msg,nullptr,0,0)>0){
         if(msg.message==WM_KEYDOWN){
+            if(GetKeyState(VK_CONTROL)<0 && GetKeyState(VK_MENU)>=0){
+                bool shift=GetKeyState(VK_SHIFT)<0;
+                int action=msg.wParam==VK_TAB?(shift?PrevPage:NextPage):
+                    msg.wParam=='T'?NewPage:msg.wParam=='W'?ClosePage:
+                    shift && msg.wParam=='R'?RenamePage:0;
+                if(action){
+                    if(!(msg.lParam&(1L<<30))) pageCommand(w,action);
+                    continue;
+                }
+            }
             if(msg.wParam==VK_F1){command(w,Help);continue;}
             if(msg.wParam==VK_F2 || msg.wParam==VK_F3){
                 if(!(msg.lParam&(1L<<30))) command(w,msg.wParam==VK_F2?Pin:Panel);

@@ -19,11 +19,16 @@ set /p VERSION=<version.txt
 >build\version.h echo #define VERSION_TEXT L"%VERSION%"
 >>build\version.h echo #define VERSION_NUM %VERSION:.=,%,0
 rc /nologo /c65001 /fo build\app.res app.rc || exit /b 1
-if "%1"=="smoke" (
- cl %flags% smoke.cpp build\app.res user32.lib gdi32.lib advapi32.lib /Fe:build\smoke.exe /link /LTCG /SUBSYSTEM:CONSOLE || exit /b 1
- build\smoke.exe || exit /b 1
- exit /b 0
-)
+if "%1"=="pages" goto smoke
+if "%1"=="smoke" goto smoke
+goto app
+:smoke
+cl %flags% smoke.cpp build\app.res user32.lib gdi32.lib advapi32.lib /Fe:build\smoke.exe /link /LTCG /SUBSYSTEM:CONSOLE || exit /b 1
+build\smoke.exe pages || exit /b 1
+if "%1"=="pages" exit /b 0
+build\smoke.exe || exit /b 1
+exit /b 0
+:app
 set "output=LightCalc.exe"
 if "%1"=="stage" set "output=build\LightCalc.exe"
 cl %flags% main.cpp build\app.res user32.lib gdi32.lib advapi32.lib /Fe:%output% /link /LTCG /SUBSYSTEM:WINDOWS,6.01 /OPT:REF /OPT:ICF || exit /b 1

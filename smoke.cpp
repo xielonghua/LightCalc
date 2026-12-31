@@ -35,7 +35,83 @@ bool captionWorks(HWND w){
     }
     return true;
 }
-int main(){
+void CALLBACK namePage(HWND owner,UINT,UINT_PTR timer,DWORD){
+    KillTimer(owner,timer);
+    HWND dialog=GetLastActivePopup(owner);
+    if(dialog==owner) return;
+    SetDlgItemText(dialog,PAGE_NAME,L"预算");
+    PostMessage(dialog,WM_COMMAND,IDOK,0);
+}
+void CALLBACK cancelClose(HWND owner,UINT,UINT_PTR timer,DWORD){
+    HWND dialog=GetLastActivePopup(owner);
+    if(dialog==owner || !GetDlgItem(dialog,IDNO)) return;
+    KillTimer(owner,timer);
+    PostMessage(dialog,WM_COMMAND,IDNO,0);
+}
+int pageTests(HWND w,HKEY test){
+    options(w);
+    assert(remember);
+    SendMessage(w,WM_COMMAND,Auto,0);
+    assert(save(w));
+    assert(!RegDeleteValue(test,L"PagesV1"));
+    const wchar_t legacy[]=L"x=5\r\nx+1";
+    assert(!RegSetKeyValue(test,nullptr,L"Text",REG_SZ,legacy,sizeof(legacy)));
+    restore(w);
+    options(w);
+    assert(pages.size()==1 && rows[1]==L"6");
+    ShowWindow(w,SW_SHOW);
+    SendMessage(edit,EM_SETSEL,2,3);
+    SendMessage(edit,EM_REPLACESEL,TRUE,LPARAM(L"7"));
+    HWND firstEditor=edit;
+    SendMessage(addButton,BM_CLICK,0,0);
+    assert(activePage==1 && edit!=firstEditor && content().empty());
+    SetWindowText(edit,L"x+1");
+    assert(rows[0]==L"未定义");
+    SetWindowText(edit,L"x=10\r\nx+1 # test");
+    assert(rows[1]==L"11");
+    assert(SetTimer(w,2,150,namePage));
+    SendMessage(w,WM_COMMAND,RenamePage,0);
+    assert(pages[1].name==L"预算");
+    SendMessage(w,WM_COMMAND,PrevPage,0);
+    assert(edit==firstEditor && rows[1]==L"8");
+    CHARRANGE selection{};
+    SendMessage(edit,EM_EXGETSEL,0,LPARAM(&selection));
+    assert(selection.cpMin==3);
+    SendMessage(edit,WM_UNDO,0,0);
+    assert(rows[1]==L"6");
+    SendMessage(w,WM_COMMAND,NextPage,0);
+    assert(rows[1]==L"11" && save(w));
+    restore(w);
+    options(w);
+    assert(activePage==1 && pages.size()==2 && !pages[0].editor);
+    assert(pages[1].name==L"预算" && rows[1]==L"11");
+    assert(save(w));
+    TabCtrl_SetCurSel(tabs,0);
+    NMHDR change{tabs,0,TCN_SELCHANGE};
+    SendMessage(w,WM_NOTIFY,0,LPARAM(&change));
+    assert(activePage==0 && rows[1]==L"6");
+    SendMessage(w,WM_COMMAND,NewPage,0);
+    assert(activePage==2);
+    SendMessage(closeButton,BM_CLICK,0,0);
+    assert(activePage==1 && rows[1]==L"11" && pages.size()==2);
+    assert(SetTimer(w,3,150,cancelClose));
+    SendMessage(w,WM_COMMAND,ClosePage,0);
+    assert(pages.size()==2 && rows[1]==L"11");
+    for(int i=2;i<maxPages;++i) SendMessage(w,WM_COMMAND,NewPage,0);
+    assert(pages.size()==maxPages && TabCtrl_GetItemCount(tabs)==maxPages);
+    SendMessage(w,WM_COMMAND,NextPage,0);
+    assert(activePage==0 && rows[1]==L"6");
+    SendMessage(w,WM_COMMAND,PrevPage,0);
+    assert(activePage==maxPages-1 && save(w));
+    restore(w);
+    options(w);
+    assert(pages.size()==maxPages && activePage==maxPages-1);
+    assert(selectPage(w,1) && rows[1]==L"11");
+    SendMessage(w,WM_COMMAND,Remember,0);
+    assert(RegQueryValueEx(test,L"PagesV1",nullptr,nullptr,nullptr,nullptr)==ERROR_FILE_NOT_FOUND);
+    puts("Page tests passed"); return 0;
+}
+int main(int argc,char** argv){
     HWND w=createApp(GetModuleHandle(nullptr));
     assert(w && edit);
     for(wchar_t ch:wstring(L"6*8/4 // a*b/c")) SendMessage(edit,WM_CHAR,ch,1);
@@ -104,6 +180,13 @@ int main(){
     DWORD created=0;
     assert(!RegCreateKeyEx(HKEY_CURRENT_USER,key,0,nullptr,0,KEY_ALL_ACCESS,nullptr,&test,&created));
     assert(created==REG_CREATED_NEW_KEY);
+    if(argc==2 && !strcmp(argv[1],"pages")){
+        int result=pageTests(w,test);
+        RegCloseKey(test);
+        RegDeleteKey(HKEY_CURRENT_USER,key);
+        DestroyWindow(w);
+        return result;
+    }
     restore(w);
     options(w);
     assert(pinned && transparency==25);
